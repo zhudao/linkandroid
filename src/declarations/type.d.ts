@@ -88,6 +88,7 @@ type DefsMapi = {
             stop: () => void
             send: (data: any) => void
             result: () => Promise<string>
+            isRunning: () => boolean
         }>
         spawnBinary: (
             binary: string,
@@ -417,11 +418,14 @@ type DefsMapi = {
         screenrecord: (
             serial: string,
             option?: {
-                progress: (type: 'error' | 'success' | 'stdout' | 'stderr', data: any) => void
+                localDir?: string | null
+                progress: (type: 'error' | 'success' | 'restart' | 'stdout' | 'stderr', data: any) => void
             },
         ) => Promise<{
+            mode: 'screenrecord' | 'scrcpy'
             stop: Function | null
-            devicePath: string
+            devicePath: string | null
+            localPath: string | null
             timeLimit: number
             stopRequested: boolean
             limitReached: boolean
@@ -467,6 +471,7 @@ type DefsMapi = {
         scannerConnect: (
             password: string,
             onStatus?: (status: string, error?: string) => void,
+            serviceName?: string,
         ) => Promise<{
             success: boolean
             device?: any
