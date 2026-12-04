@@ -5,6 +5,7 @@ import {Dialog} from '../../lib/dialog'
 import {mapModelError, useModelStore} from '../../module/Model/store/model'
 import {useUserStore} from '../../store/modules/user'
 import ModelSelector from '../../module/Model/ModelSelector.vue'
+import {getModelLogo} from '../../module/Model/models'
 import LoginRequiredDialog from '../../components/common/LoginRequiredDialog.vue'
 import LLMRechargeDialog from '../../components/common/LLMRechargeDialog.vue'
 import {StorageUtil} from '../../lib/storage'
@@ -33,6 +34,7 @@ import {
     loadAgentSession,
     updateAgentSession,
 } from '../../support/agent/agentSession'
+import {copyAgentSessionLog, loadAgentSessionLog, openAgentSessionLogDir} from '../../support/agent/agentLog'
 
 const props = defineProps<{
     currentCode: string
@@ -53,7 +55,6 @@ interface ChatMessage {
     timestamp: string
     session?: AgentSessionSnapshot
     parts?: AgentLivePart[]
-    live?: boolean
     /** Steps existed in OpenCode but could not be read back */
     stepsMissing?: boolean
 }
@@ -74,9 +75,21 @@ const modelStore = useModelStore()
 const selectedModel = ref<string>('')
 const bizKey = 'task.chat'
 
+/** Name and logo of the model answering right now, shown above the composer while it works. */
+const runningModel = computed(() => {
+    const [providerId, modelId] = (selectedModel.value || '|').split('|')
+    const provider = modelStore.providers.find((p) => p.id === providerId)
+    const model = provider?.data.models.find((m) => m.id === modelId)
+    return {logo: getModelLogo(model?.id || modelId), name: model?.label || model?.name || modelId || ''}
+})
+
 const sessions = ref<AgentSessionRecord[]>([])
 const activeSessionId = ref(0)
 const activeRecord = () => sessions.value.find((item) => item.id === activeSessionId.value) || null
+/** OpenCode session id of the selected chat; empty before its first run */
+const activeOpencodeSessionId = computed(() => activeRecord()?.opencode_session_id || '')
+const doCopySessionLog = () => copyAgentSessionLog(activeOpencodeSessionId.value)
+const doOpenSessionLogDir = () => openAgentSessionLogDir(activeOpencodeSessionId.value)
 
 const resolveTestModelValue = (model: string) => {
     const findModel = (value: string) => {
@@ -131,6 +144,8 @@ onMounted(() => {
     }))
     testActionSet('task.chat.imageCount', () => chatImages.value.length)
     testActionSet('task.chat.addImage', (url: string) => addDataUrl(String(url || '')))
+    testActionSet('task.chat.logPath', () => loadAgentSessionLog(activeOpencodeSessionId.value))
+    testActionSet('task.chat.copyLog', () => doCopySessionLog())
     testActionSet('task.chat.seedSessionMessages', (arg: {sessionId: number; user: string; assistant: string}) =>
         insertAgentMessage({sessionId: Number(arg.sessionId), role: 'user', content: arg.user}).then(() =>
             insertAgentMessage({sessionId: Number(arg.sessionId), role: 'assistant', content: arg.assistant}),
@@ -502,7 +517,6 @@ const sendPrompt = async (input: string, displayInput?: string) => {
     const clientId = `chat_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
     currentClientId.value = clientId
     const liveMessage = addMessage('assistant', '')
-    liveMessage.live = true
     liveMessage.parts = []
     const unsubscribe = window.$mapi.opencodeAgent.onProgress((data) => {
         if (!data || data.clientId !== clientId) return
@@ -512,7 +526,6 @@ const sendPrompt = async (input: string, displayInput?: string) => {
         scrollToBottom()
     })
     const finishLive = (content: string, result?: any) => {
-        liveMessage.live = false
         liveMessage.content = content
         if (result?.messages?.length) {
             liveMessage.session = {
@@ -743,6 +756,8 @@ onUnmounted(() => {
     testActionUnset('task.chat.seedSessionMessages')
     testActionUnset('task.chat.imageCount')
     testActionUnset('task.chat.addImage')
+    testActionUnset('task.chat.logPath')
+    testActionUnset('task.chat.copyLog')
 })
 
 const onPreviewConfirm = async (code: string, meta?: PreviewMeta) => {
@@ -771,6 +786,7 @@ const onPreviewConfirm = async (code: string, meta?: PreviewMeta) => {
         <TaskAgentSessionDialog ref="sessionDialog" />
         <div
             v-if="businessId"
+            data-testid="task-chat-header"
             class="shrink-0 flex items-center gap-1.5 px-3 py-2 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800"
         >
             <a-select
@@ -805,6 +821,23 @@ const onPreviewConfirm = async (code: string, meta?: PreviewMeta) => {
             >
                 <template #icon><i-lucide-trash-2 class="w-4 h-4" aria-hidden="true" /></template>
             </a-button>
+            <a-dropdown trigger="hover" position="br" class="ml-1">
+                <a-button
+                    type="text"
+                    data-testid="task-chat-log-copy"
+                    :title="$t('chat.logPath')"
+                    :aria-label="$t('chat.logPath')"
+                    @click="doCopySessionLog"
+                >
+                    <template #icon><i-lucide-copy class="w-4 h-4" aria-hidden="true" /></template>
+                </a-button>
+                <template #content>
+                    <a-doption data-testid="task-chat-log-open" @click="doOpenSessionLogDir">
+                        <template #icon><i-lucide-folder-open class="w-4 h-4" aria-hidden="true" /></template>
+                        {{ $t('chat.logDirOpen') }}
+                    </a-doption>
+                </template>
+            </a-dropdown>
         </div>
         <div
             v-else-if="!businessId"
@@ -850,15 +883,6 @@ const onPreviewConfirm = async (code: string, meta?: PreviewMeta) => {
                     >
                         {{ $t('chat.stepsUnavailable') }}
                     </div>
-                    <div v-if="msg.live" class="flex items-center gap-2 text-xs text-gray-400 mt-1">
-                        <span class="relative flex h-2 w-2">
-                            <span
-                                class="animate-ping absolute inline-flex h-full w-full rounded-full bg-[rgb(var(--primary-5))] opacity-75"
-                            ></span>
-                            <span class="relative inline-flex rounded-full h-2 w-2 bg-[var(--color-primary)]"></span>
-                        </span>
-                        <span>{{ $t('task.chatGenerating') }}</span>
-                    </div>
                     <a-button
                         v-if="msg.session"
                         type="text"
@@ -875,6 +899,15 @@ const onPreviewConfirm = async (code: string, meta?: PreviewMeta) => {
         </div>
 
         <div class="shrink-0 px-3 pb-3 pt-2" @paste="addFromPaste">
+            <div
+                v-if="loading"
+                class="mb-2 inline-flex max-w-full items-center gap-1.5 rounded-md bg-gray-100 px-2.5 py-1.5 text-xs text-gray-600 dark:bg-gray-800 dark:text-gray-300"
+                data-testid="chat-thinking-status"
+            >
+                <a-avatar v-if="runningModel.logo" :image-url="runningModel.logo" :size="16" shape="square" />
+                <i-lucide-bot v-else class="h-3.5 w-3.5 text-gray-500 dark:text-gray-400" aria-hidden="true" />
+                <span class="truncate">{{ $t('agentStatus.thinking', {model: runningModel.name}) }}</span>
+            </div>
             <ChatComposer
                 v-model="inputText"
                 :images="chatImages"
